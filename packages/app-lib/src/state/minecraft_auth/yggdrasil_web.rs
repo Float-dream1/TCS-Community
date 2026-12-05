@@ -87,15 +87,28 @@ pub async fn begin_yggdrasil_web_login(
         let _ = sender.send(result);
     });
 
+    let api_root = metadata.api_root;
     let flow = WebLoginFlow {
         created: Instant::now(),
-        api_root: metadata.api_root,
+        api_root: api_root.clone(),
         server_name: metadata.server_name,
         receiver,
         cancel,
     };
     let mut flows = PENDING_WEB_LOGINS.lock().await;
     flows.retain(|_, flow| flow.created.elapsed() < WEB_LOGIN_LIFETIME);
+    // A retry replaces the attempt before it: otherwise the old listener would
+    // keep its port open and compete for a callback the user already gave up on.
+    let superseded: Vec<Uuid> = flows
+        .iter()
+        .filter(|(_, flow)| flow.api_root == api_root)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in superseded {
+        if let Some(flow) = flows.remove(&id) {
+            let _ = flow.cancel.send(());
+        }
+    }
     flows.insert(flow_id, flow);
     drop(flows);
 
