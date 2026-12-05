@@ -276,19 +276,31 @@
                 :disabled="loginDisabled"
                 :label="formatMessage(messages.rememberPassword)"
             />
-            <div class="input-group push-right">
-                <Button :disabled="loginDisabled" @click="yggdrasilAccountModal?.hide()"
-                    >{{ formatMessage(commonMessages.cancelButton) }}
-                </Button>
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <Button
-                    type="colored"
-                    color="brand"
-                    :disabled="loginDisabled || !yggdrasilFormValid"
-                    @click="addYggdrasilAccount()"
-                    ><SpinnerIcon v-if="loginDisabled" class="animate-spin" />
-                    <LogInIcon v-else />
-                    {{ formatMessage(messages.signInButton) }}
+                    v-tooltip="formatMessage(messages.webLoginTooltip)"
+                    type="outlined"
+                    :disabled="loginDisabled || !yggdrasilApiRoot.trim()"
+                    @click="addYggdrasilWebAccount()"
+                >
+                    <SpinnerIcon v-if="yggdrasilWebLoginPending" class="animate-spin" />
+                    <GlobeIcon v-else />
+                    {{ formatMessage(messages.webLoginButton) }}
                 </Button>
+                <div class="input-group">
+                    <Button @click="cancelYggdrasilLogin()">{{
+                        formatMessage(commonMessages.cancelButton)
+                    }}</Button>
+                    <Button
+                        type="colored"
+                        color="brand"
+                        :disabled="loginDisabled || !yggdrasilFormValid"
+                        @click="addYggdrasilAccount()"
+                        ><SpinnerIcon v-if="loginDisabled" class="animate-spin" />
+                        <LogInIcon v-else />
+                        {{ formatMessage(messages.signInButton) }}
+                    </Button>
+                </div>
             </div>
         </div>
     </NewModal>
@@ -314,6 +326,7 @@
 <script setup lang="ts">
 import {
     CopyIcon,
+    GlobeIcon,
     LogInIcon,
     PlusIcon,
     RadioButtonCheckedIcon,
@@ -337,6 +350,7 @@ import {
 } from '@modrinth/ui'
 import { useQueryClient } from '@tanstack/vue-query'
 import { listen } from '@tauri-apps/api/event'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import type { Ref } from 'vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -361,8 +375,11 @@ import { minecraftAccountId } from '@/helpers/accounts'
 import { trackEvent } from '@/helpers/analytics'
 import {
     begin_yggdrasil_login,
+    begin_yggdrasil_web_login,
+    cancel_yggdrasil_web_login,
     delete_yggdrasil_password,
     finish_yggdrasil_login,
+    finish_yggdrasil_web_login,
     get_default_user,
     get_yggdrasil_password,
     list_yggdrasil_saved_logins,
@@ -432,6 +449,11 @@ type YggdrasilLoginResult =
     | { status: 'complete'; credentials: MinecraftCredential }
     | { status: 'select_profile'; flow_id: string; profiles: YggdrasilProfile[] }
 
+type YggdrasilWebLoginStart = {
+    flow_id: string
+    authorization_url: string
+}
+
 const DEFAULT_YGGDRASIL_API_ROOT = 'https://tcsskins.tcscraft.com/api/yggdrasil'
 
 const accounts: Ref<MinecraftCredential[]> = ref([])
@@ -478,6 +500,8 @@ const rememberYggdrasilPassword = ref(true)
 const savedYggdrasilLogins = ref<SavedYggdrasilLogin[]>([])
 const pendingYggdrasilFlowId = ref<string | undefined>()
 const pendingYggdrasilProfiles = ref<YggdrasilProfile[]>([])
+const pendingYggdrasilWebFlow = ref<string | undefined>()
+const yggdrasilWebLoginPending = ref(false)
 const yggdrasilFormValid = computed(
     () =>
         yggdrasilApiRoot.value.trim().length > 0 &&
@@ -1184,6 +1208,47 @@ async function addYggdrasilAccount() {
     }
 }
 
+async function addYggdrasilWebAccount() {
+    const apiRoot = yggdrasilApiRoot.value.trim()
+    if (loginDisabled.value || !apiRoot) return
+
+    let flowId: string | undefined
+    loginDisabled.value = true
+    yggdrasilWebLoginPending.value = true
+    try {
+        const start = (await begin_yggdrasil_web_login(
+            apiRoot,
+        )) as YggdrasilWebLoginStart
+        flowId = start.flow_id
+        pendingYggdrasilWebFlow.value = flowId
+        await openUrl(start.authorization_url)
+        const account = (await finish_yggdrasil_web_login(flowId)) as MinecraftCredential
+        yggdrasilAccountModal.value?.hide()
+        await setAccount(account)
+        trackEvent('YggdrasilAccountAdd')
+    } catch (error) {
+        // A cancelled flow clears pendingYggdrasilWebFlow before the invoke
+        // rejects, so that rejection is the user backing out, not a failure.
+        const pending = pendingYggdrasilWebFlow.value
+        pendingYggdrasilWebFlow.value = undefined
+        if (pending) {
+            cancel_yggdrasil_web_login(pending).catch(() => {})
+            handleError(error as Error)
+        }
+    } finally {
+        pendingYggdrasilWebFlow.value = undefined
+        yggdrasilWebLoginPending.value = false
+        loginDisabled.value = false
+    }
+}
+
+function cancelYggdrasilLogin() {
+    const flowId = pendingYggdrasilWebFlow.value
+    pendingYggdrasilWebFlow.value = undefined
+    if (flowId) cancel_yggdrasil_web_login(flowId).catch(() => {})
+    yggdrasilAccountModal.value?.hide()
+}
+
 async function selectYggdrasilProfile(profileId: string) {
     if (!pendingYggdrasilFlowId.value || loginDisabled.value) return
 
@@ -1313,6 +1378,15 @@ const messages = defineMessages({
     signInButton: {
         id: 'minecraft-account.third-party-modal.sign-in',
         defaultMessage: 'Sign in',
+    },
+    webLoginButton: {
+        id: 'minecraft-account.third-party-modal.web-login',
+        defaultMessage: 'Sign in with web page',
+    },
+    webLoginTooltip: {
+        id: 'minecraft-account.third-party-modal.web-login-tooltip',
+        defaultMessage:
+            'Opens the sign-in page in your browser and returns here automatically. No password is stored.',
     },
     selectProfileTitle: {
         id: 'minecraft-account.third-party-profile.title',

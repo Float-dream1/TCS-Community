@@ -21170,6 +21170,12 @@
   "minecraft-account.third-party-modal.title": {
     "message": "Sign in with a third-party service"
   },
+  "minecraft-account.third-party-modal.web-login": {
+    "message": "Sign in with web page"
+  },
+  "minecraft-account.third-party-modal.web-login-tooltip": {
+    "message": "Opens the sign-in page in your browser and returns here automatically. No password is stored."
+  },
   "minecraft-account.third-party-profile.description": {
     "message": "Choose the Minecraft profile to use with this account."
   },

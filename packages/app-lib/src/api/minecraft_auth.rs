@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::State;
 pub use crate::state::YggdrasilLoginResult;
+pub use crate::state::YggdrasilWebLoginStart;
 use crate::state::{
     Credentials, MinecraftAccountType, MinecraftLoginFlow, MinecraftProfile,
     YggdrasilAccount,
@@ -232,6 +233,25 @@ pub async fn finish_yggdrasil_login(
 ) -> crate::Result<Credentials> {
     let state = State::get().await?;
     crate::state::finish_yggdrasil_login(flow_id, profile_id, &state.data).await
+}
+
+#[tracing::instrument]
+pub async fn begin_yggdrasil_web_login(
+    api_root: &str,
+) -> crate::Result<crate::state::YggdrasilWebLoginStart> {
+    crate::state::begin_yggdrasil_web_login(api_root).await
+}
+
+#[tracing::instrument]
+pub async fn finish_yggdrasil_web_login(
+    flow_id: uuid::Uuid,
+) -> crate::Result<Credentials> {
+    let state = State::get().await?;
+    crate::state::finish_yggdrasil_web_login(flow_id, &state.data).await
+}
+
+pub async fn cancel_yggdrasil_web_login(flow_id: uuid::Uuid) {
+    crate::state::cancel_yggdrasil_web_login(flow_id).await;
 }
 
 pub fn normalize_yggdrasil_api_root(api_root: &str) -> crate::Result<String> {
