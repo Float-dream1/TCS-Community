@@ -39,6 +39,8 @@ use uuid::Uuid;
 
 mod yggdrasil;
 pub use yggdrasil::*;
+mod yggdrasil_web;
+pub use yggdrasil_web::*;
 
 #[derive(Debug, Clone, Copy)]
 pub enum MinecraftAuthStep {

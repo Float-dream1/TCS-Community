@@ -70,6 +70,33 @@ export async function finish_yggdrasil_login(flowId, profileId) {
     return await invoke('plugin:auth|finish_yggdrasil_login', { flowId, profileId })
 }
 
+/**
+ * Opens a browser sign-in for a Yggdrasil service and reserves a loopback
+ * callback for it.
+ * @param {string} apiRoot
+ * @returns {Promise<{flow_id: string, authorization_url: string}>}
+ */
+export async function begin_yggdrasil_web_login(apiRoot) {
+    return await invoke('plugin:auth|begin_yggdrasil_web_login', { apiRoot })
+}
+
+/**
+ * Waits for the browser to report back and returns the created account.
+ * @param {string} flowId
+ * @returns {Promise<import('./auth-types').MinecraftCredential>}
+ */
+export async function finish_yggdrasil_web_login(flowId) {
+    return await invoke('plugin:auth|finish_yggdrasil_web_login', { flowId })
+}
+
+/**
+ * Stops a browser sign-in the user backed out of.
+ * @param {string} flowId
+ */
+export async function cancel_yggdrasil_web_login(flowId) {
+    return await invoke('plugin:auth|cancel_yggdrasil_web_login', { flowId })
+}
+
 export async function list_yggdrasil_saved_logins() {
     return await invoke('plugin:auth|list_yggdrasil_saved_logins')
 }

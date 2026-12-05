@@ -73,6 +73,9 @@ mod simple_uuid {
 pub struct YggdrasilMetadata {
     pub api_root: String,
     pub server_name: String,
+    /// The service homepage the metadata advertises, used to reach the web
+    /// sign-in page a server plugin may expose.
+    pub homepage: Option<String>,
     pub raw: String,
 }
 
@@ -86,6 +89,13 @@ struct MetadataDocument {
 struct Metadata {
     #[serde(rename = "serverName")]
     server_name: Option<String>,
+    #[serde(default)]
+    links: MetadataLinks,
+}
+
+#[derive(Deserialize, Default)]
+struct MetadataLinks {
+    homepage: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +330,7 @@ pub async fn finish_yggdrasil_login(
         YggdrasilMetadata {
             api_root: login.api_root,
             server_name: login.server_name,
+            homepage: None,
             raw: String::new(),
         },
         &login.login,
@@ -510,12 +521,68 @@ pub async fn fetch_yggdrasil_metadata(
         .server_name
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(fallback_name);
+    let homepage = document
+        .meta
+        .links
+        .homepage
+        .map(|homepage| homepage.trim().to_string())
+        .filter(|homepage| !homepage.is_empty());
 
     Ok(YggdrasilMetadata {
         api_root,
         server_name,
+        homepage,
         raw,
     })
+}
+
+/// Builds the URL of the live sign-in page a server plugin may expose next to
+/// its Yggdrasil API.
+///
+/// The page lives on the service homepage, not under the API root, so the API
+/// root is stripped of its `/api/yggdrasil` suffix when the metadata does not
+/// advertise a homepage.
+pub(super) fn build_web_login_url(
+    metadata: &YggdrasilMetadata,
+    callback: &str,
+    state: &str,
+) -> crate::Result<Url> {
+    let base = match metadata.homepage.as_deref() {
+        Some(homepage) => homepage.to_string(),
+        None => strip_api_root(&metadata.api_root),
+    };
+    let mut url = Url::parse(&base).map_err(|error| {
+        ErrorKind::InputError(format!(
+            "The Yggdrasil service homepage is not a valid URL: {error}"
+        ))
+        .as_error()
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ErrorKind::InputError(
+            "The Yggdrasil service homepage must be an HTTP or HTTPS URL"
+                .to_string(),
+        )
+        .as_error());
+    }
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    let mut login_url = url
+        .join("tcs-launcher/login")
+        .map_err(|error| ErrorKind::InputError(error.to_string()).as_error())?;
+    login_url
+        .query_pairs_mut()
+        .append_pair("callback", callback)
+        .append_pair("state", state);
+    Ok(login_url)
+}
+
+fn strip_api_root(api_root: &str) -> String {
+    api_root
+        .strip_suffix("/api/yggdrasil")
+        .filter(|root| !root.is_empty())
+        .unwrap_or(api_root)
+        .to_string()
 }
 
 pub fn normalize_api_root(api_root: &str) -> crate::Result<String> {
@@ -607,7 +674,7 @@ async fn response_error(response: reqwest::Response) -> crate::Error {
     ErrorKind::OtherError(message).as_error()
 }
 
-fn create_credentials(
+pub(super) fn create_credentials(
     profile: YggdrasilProfile,
     access_token: String,
     client_token: String,
@@ -725,6 +792,7 @@ mod tests {
             YggdrasilMetadata {
                 api_root: "https://littleskin.cn/api/yggdrasil".to_string(),
                 server_name: "LittleSkin".to_string(),
+                homepage: None,
                 raw: "{}".to_string(),
             },
             "player@example.com",

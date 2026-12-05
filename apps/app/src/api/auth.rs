@@ -24,6 +24,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             poll_device_login,
             begin_yggdrasil_login,
             finish_yggdrasil_login,
+            begin_yggdrasil_web_login,
+            finish_yggdrasil_web_login,
+            cancel_yggdrasil_web_login,
             list_yggdrasil_saved_logins,
             get_yggdrasil_password,
             set_yggdrasil_password,
@@ -351,6 +354,26 @@ pub async fn finish_yggdrasil_login(
     profile_id: uuid::Uuid,
 ) -> Result<Credentials> {
     Ok(minecraft_auth::finish_yggdrasil_login(flow_id, profile_id).await?)
+}
+
+#[tauri::command]
+pub async fn begin_yggdrasil_web_login(
+    api_root: String,
+) -> Result<minecraft_auth::YggdrasilWebLoginStart> {
+    Ok(minecraft_auth::begin_yggdrasil_web_login(&api_root).await?)
+}
+
+#[tauri::command]
+pub async fn finish_yggdrasil_web_login(
+    flow_id: uuid::Uuid,
+) -> Result<Credentials> {
+    Ok(minecraft_auth::finish_yggdrasil_web_login(flow_id).await?)
+}
+
+#[tauri::command]
+pub async fn cancel_yggdrasil_web_login(flow_id: uuid::Uuid) -> Result<()> {
+    minecraft_auth::cancel_yggdrasil_web_login(flow_id).await;
+    Ok(())
 }
 
 const YGGDRASIL_SAVED_LOGINS_KEY: &str = "yggdrasil-saved-logins";

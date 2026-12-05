@@ -16,7 +16,8 @@ import {
     StyledInput,
     useVIntl,
 } from '@modrinth/ui'
-import { computed, ref, watch } from 'vue'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import { computed, onUnmounted, ref, watch } from 'vue'
 
 import {
     isOfflineAccountRestrictedError,
@@ -25,8 +26,11 @@ import {
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
 import {
     begin_yggdrasil_login,
+    begin_yggdrasil_web_login,
+    cancel_yggdrasil_web_login,
     delete_yggdrasil_password,
     finish_yggdrasil_login,
+    finish_yggdrasil_web_login,
     login as loginToMinecraft,
     set_default_user,
     set_yggdrasil_password,
@@ -42,6 +46,7 @@ type YggdrasilProfile = { id: string; name: string }
 type YggdrasilLoginResult =
     | { status: 'complete'; credentials: Account }
     | { status: 'select_profile'; flow_id: string; profiles: YggdrasilProfile[] }
+type YggdrasilWebLoginStart = { flow_id: string; authorization_url: string }
 type Method = 'microsoft' | 'yggdrasil'
 
 const DEFAULT_YGGDRASIL_API_ROOT = 'https://tcsskins.tcscraft.com/api/yggdrasil'
@@ -100,6 +105,15 @@ const messages = defineMessages({
         defaultMessage: 'Save this login on this device',
     },
     signIn: { id: 'minecraft-account.third-party-modal.sign-in', defaultMessage: 'Sign in' },
+    webLogin: {
+        id: 'minecraft-account.third-party-modal.web-login',
+        defaultMessage: 'Sign in with web page',
+    },
+    webLoginTooltip: {
+        id: 'minecraft-account.third-party-modal.web-login-tooltip',
+        defaultMessage:
+            'Opens the sign-in page in your browser and returns here automatically. No password is stored.',
+    },
     selectProfile: {
         id: 'minecraft-account.third-party-profile.description',
         defaultMessage: 'Choose the Minecraft profile to use with this account.',
@@ -111,6 +125,11 @@ const { accounts, defaultAccount, selected, refresh, headOf } = useOobeAccounts(
 showPicked(undefined)
 const open = ref<Exclude<Method, 'microsoft'> | null>(null)
 const working = ref<Method | null>(null)
+/** Set while the browser holds the sign-in, so the form and its buttons stay disabled. */
+const webLoginPending = ref(false)
+/** A finished or cancelled web login leaves nothing to report; other failures do. */
+let webLoginCancelled = false
+const busy = computed(() => working.value !== null || webLoginPending.value)
 
 const apiRoot = ref(DEFAULT_YGGDRASIL_API_ROOT)
 const login = ref('')
@@ -118,6 +137,7 @@ const password = ref('')
 const remember = ref(true)
 const pendingFlow = ref<string | null>(null)
 const pendingProfiles = ref<YggdrasilProfile[]>([])
+const pendingWebFlow = ref<string | null>(null)
 const yggdrasilValid = computed(
     () =>
         apiRoot.value.trim().length > 0 &&
@@ -130,7 +150,7 @@ watch(
     (ready) => step.setReady(ready),
     { immediate: true },
 )
-watch(working, (method) => step.setBusy(method !== null))
+watch(busy, (pending) => step.setBusy(pending), { immediate: true })
 
 function badgeOf(account: Account) {
     if (account.account_type === 'offline') return formatMessage(messages.offlineBadge)
@@ -200,7 +220,9 @@ async function signInMicrosoft() {
 }
 
 function toggle(method: Exclude<Method, 'microsoft'>) {
-    open.value = open.value === method ? null : method
+    const next = open.value === method ? null : method
+    if (next === null) cancelWebLogin()
+    open.value = next
 }
 
 /** Saves the login, or forgets one saved before, as the checkbox says; the account menu does the same. */
@@ -258,6 +280,45 @@ async function chooseProfile(profile: YggdrasilProfile) {
         working.value = null
     }
 }
+
+/** Stops the backend listener when the panel folds away or the step unmounts. */
+function cancelWebLogin() {
+    const flow = pendingWebFlow.value
+    if (!flow) return
+    webLoginCancelled = true
+    pendingWebFlow.value = null
+    cancel_yggdrasil_web_login(flow).catch(() => {})
+}
+
+onUnmounted(cancelWebLogin)
+
+/**
+ * Signs in through the skin station's own page: the backend listens on a loopback port, the
+ * browser hands the token back, and the account is adopted exactly like the password path.
+ */
+async function signInYggdrasilWeb() {
+    const root = apiRoot.value.trim()
+    if (busy.value || offline.value || !root) return
+    webLoginCancelled = false
+    webLoginPending.value = true
+    try {
+        const start = (await begin_yggdrasil_web_login(root)) as YggdrasilWebLoginStart
+        pendingWebFlow.value = start.flow_id
+        await openUrl(start.authorization_url)
+        const account = (await finish_yggdrasil_web_login(start.flow_id)) as unknown as Account
+        pendingWebFlow.value = null
+        await adopt(account)
+    } catch (error) {
+        if (pendingWebFlow.value) {
+            cancel_yggdrasil_web_login(pendingWebFlow.value).catch(() => {})
+            pendingWebFlow.value = null
+        }
+        if (!webLoginCancelled) handleError(error as Error)
+    } finally {
+        webLoginPending.value = false
+        webLoginCancelled = false
+    }
+}
 </script>
 
 <template>
@@ -311,7 +372,7 @@ async function chooseProfile(profile: YggdrasilProfile) {
                 {{ formatMessage(messages.networkOffline) }}
             </p>
 
-            <OobeChoice :disabled="offline || working !== null" @select="signInMicrosoft">
+            <OobeChoice :disabled="offline || busy" @select="signInMicrosoft">
                 <template #leading>
                     <span
                         class="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand text-[var(--color-accent-contrast)]"
@@ -382,7 +443,7 @@ async function chooseProfile(profile: YggdrasilProfile) {
                             <Button
                                 v-for="profile in pendingProfiles"
                                 :key="profile.id"
-                                :disabled="working !== null"
+                                :disabled="busy"
                                 @click="chooseProfile(profile)"
                             >
                                 <UserIcon />
@@ -395,11 +456,7 @@ async function chooseProfile(profile: YggdrasilProfile) {
                             <span class="flex items-center justify-between">
                                 {{ formatMessage(messages.apiRootLabel) }}
                             </span>
-                            <StyledInput
-                                v-model="apiRoot"
-                                inputmode="url"
-                                :disabled="working !== null"
-                            />
+                            <StyledInput v-model="apiRoot" inputmode="url" :disabled="busy" />
                         </label>
                         <div class="grid grid-cols-2 gap-3">
                             <label class="flex flex-col gap-1.5 text-sm font-semibold">
@@ -408,7 +465,7 @@ async function chooseProfile(profile: YggdrasilProfile) {
                                     v-model="login"
                                     autocomplete="username"
                                     :placeholder="formatMessage(messages.accountPlaceholder)"
-                                    :disabled="working !== null"
+                                    :disabled="busy"
                                 />
                             </label>
                             <label class="flex flex-col gap-1.5 text-sm font-semibold">
@@ -417,7 +474,7 @@ async function chooseProfile(profile: YggdrasilProfile) {
                                     v-model="password"
                                     type="password"
                                     autocomplete="current-password"
-                                    :disabled="working !== null"
+                                    :disabled="busy"
                                     @keyup.enter="signInYggdrasil"
                                 />
                             </label>
@@ -425,18 +482,33 @@ async function chooseProfile(profile: YggdrasilProfile) {
                         <div class="flex items-center justify-between gap-3">
                             <Checkbox
                                 v-model="remember"
-                                :disabled="working !== null"
+                                :disabled="busy"
                                 :label="formatMessage(messages.rememberPassword)"
                             />
                             <Button
                                 type="colored"
                                 color="brand"
-                                :disabled="!yggdrasilValid || working !== null"
+                                :disabled="!yggdrasilValid || busy"
                                 @click="signInYggdrasil"
                             >
                                 <SpinnerIcon v-if="working === 'yggdrasil'" class="animate-spin" />
                                 <LogInIcon v-else />
                                 {{ formatMessage(messages.signIn) }}
+                            </Button>
+                        </div>
+                        <div
+                            class="flex items-center gap-3 border-0 border-t border-solid border-surface-4 pt-3"
+                        >
+                            <Button
+                                type="outlined"
+                                class="w-full justify-center"
+                                :title="formatMessage(messages.webLoginTooltip)"
+                                :disabled="busy || offline || !apiRoot.trim()"
+                                @click="signInYggdrasilWeb"
+                            >
+                                <SpinnerIcon v-if="webLoginPending" class="animate-spin" />
+                                <GlobeIcon v-else />
+                                {{ formatMessage(messages.webLogin) }}
                             </Button>
                         </div>
                     </template>
